@@ -1,6 +1,9 @@
 mod active_window;
 mod capture;
+mod classify;
 mod config;
+mod crypto;
+mod memory;
 mod ocr;
 mod sensitive;
 
@@ -205,6 +208,25 @@ fn ocr_latest_frame(
     })
 }
 
+#[tauri::command]
+fn memory_search(
+    memory: State<'_, memory::VectorMemory>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<memory::MemoryRecord>, String> {
+    memory.similar(&query, limit.unwrap_or(10).min(50))
+}
+
+#[tauri::command]
+fn memory_count(memory: State<'_, memory::VectorMemory>) -> Result<i64, String> {
+    memory.count()
+}
+
+#[tauri::command]
+fn memory_text(memory: State<'_, memory::VectorMemory>, id: i64) -> Result<Option<String>, String> {
+    memory.text_of(id)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -224,7 +246,10 @@ pub fn run() {
             get_capture_status,
             set_capture_interval,
             ocr_available,
-            ocr_latest_frame
+            ocr_latest_frame,
+            memory_search,
+            memory_count,
+            memory_text
         ])
         .setup(|app| {
             let pause = MenuItem::with_id(app, "pause", "Pause Capture", true, None::<&str>)?;
@@ -258,6 +283,24 @@ pub fn run() {
             // so it resolves them instead of its dev-time fallbacks.
             if let Ok(resource_dir) = app.path().resource_dir() {
                 ocr::set_model_dir(resource_dir.join("models"));
+            }
+
+            // Encrypted vector memory: AES-256 key from the OS credential store,
+            // database under the app data directory.
+            match app.path().app_data_dir() {
+                Ok(dir) => match crypto::load_or_create_key() {
+                    Ok(key) => {
+                        let db_path = dir.join("memory.sqlite");
+                        match memory::VectorMemory::open(&db_path, key) {
+                            Ok(store) => {
+                                app.manage(store);
+                            }
+                            Err(err) => eprintln!("vector memory unavailable: {err}"),
+                        }
+                    }
+                    Err(err) => eprintln!("encryption key unavailable: {err}"),
+                },
+                Err(err) => eprintln!("app data dir unavailable: {err}"),
             }
 
             if let Some(window) = app.get_webview_window("main") {

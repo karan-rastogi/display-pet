@@ -173,6 +173,17 @@ pub fn run_cycle<R: Runtime>(
             crate::sensitive::record_detection(app, &Local::now().to_rfc3339());
             return Ok(CycleOutcome::Skipped(SkipReason::Sensitive));
         }
+
+        // Clean text becomes an encrypted vector-memory record.
+        if !text.trim().is_empty() {
+            if let Some(memory) = app.try_state::<crate::memory::VectorMemory>() {
+                let active = active_window::evaluate(&config.blacklist);
+                let category = crate::classify::classify(&active.title, &active.process_name);
+                if let Err(err) = memory.store(&text, category, &Local::now().to_rfc3339()) {
+                    eprintln!("memory store failed: {err}");
+                }
+            }
+        }
     }
 
     let meta = CapturedFrame {
