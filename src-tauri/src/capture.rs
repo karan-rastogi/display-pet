@@ -101,6 +101,9 @@ pub fn should_skip(has_consented: bool, is_blacklisted: bool) -> Option<SkipReas
     None
 }
 
+/// Target latency for one offline OCR pass. Overruns are reported, not fatal.
+pub const OCR_TARGET_MS: u64 = 500;
+
 fn capture_primary_monitor() -> Result<(image::RgbaImage, String), String> {
     let monitors = Monitor::all().map_err(|e| format!("unable to list monitors: {e}"))?;
     let monitor = monitors
@@ -232,5 +235,18 @@ mod tests {
         }
         assert_eq!(store.len(), 2);
         assert_eq!(store.latest_bytes(), Some(vec![2]));
+    }
+
+    #[test]
+    fn ocr_target_is_500ms() {
+        assert_eq!(OCR_TARGET_MS, 500);
+    }
+
+    #[test]
+    fn ocr_latency_gate_matches_command_semantics() {
+        let within = |elapsed_ms: u64| elapsed_ms <= OCR_TARGET_MS;
+        assert!(within(120));
+        assert!(within(500));
+        assert!(!within(501));
     }
 }

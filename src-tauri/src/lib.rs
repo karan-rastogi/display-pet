@@ -1,6 +1,7 @@
 mod active_window;
 mod capture;
 mod config;
+mod ocr;
 
 use active_window::ActiveWindowInfo;
 use capture::{CapturedFrame, FrameStore};
@@ -151,6 +152,40 @@ fn set_capture_interval(app: tauri::AppHandle, seconds: u64) -> Result<u64, Stri
     Ok(config.capture_interval_seconds)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OcrPreview {
+    available: bool,
+    text: String,
+    elapsed_ms: u64,
+    within_target: bool,
+}
+
+#[tauri::command]
+fn ocr_available() -> bool {
+    ocr::is_available()
+}
+
+#[tauri::command]
+fn ocr_latest_frame(
+    store: State<'_, FrameStore>,
+    limit_ms: Option<u64>,
+) -> Result<OcrPreview, String> {
+    let bytes = store
+        .latest_bytes()
+        .ok_or_else(|| "no frame in memory".to_string())?;
+    let started = std::time::Instant::now();
+    let text = ocr::process_frame(&bytes);
+    let elapsed = started.elapsed();
+    let target = std::time::Duration::from_millis(limit_ms.unwrap_or(capture::OCR_TARGET_MS));
+    Ok(OcrPreview {
+        available: ocr::is_available(),
+        text,
+        elapsed_ms: elapsed.as_millis() as u64,
+        within_target: elapsed <= target,
+    })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -168,7 +203,9 @@ pub fn run() {
             add_current_window_to_blacklist,
             set_pet_window_expanded,
             get_capture_status,
-            set_capture_interval
+            set_capture_interval,
+            ocr_available,
+            ocr_latest_frame
         ])
         .setup(|app| {
             let pause = MenuItem::with_id(app, "pause", "Pause Capture", true, None::<&str>)?;
@@ -197,6 +234,12 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
+
+            // Packaged builds ship models under the resource dir; point OCR there
+            // so it resolves them instead of its dev-time fallbacks.
+            if let Ok(resource_dir) = app.path().resource_dir() {
+                ocr::set_model_dir(resource_dir.join("models"));
+            }
 
             if let Some(window) = app.get_webview_window("main") {
                 if config::load(app.handle()).has_consented {
