@@ -61,6 +61,12 @@ impl FrameStore {
     pub fn len(&self) -> usize {
         self.frames.lock().unwrap().len()
     }
+
+    /// Drops every held frame. Used when sensitive content is detected so no
+    /// image bytes remain in memory.
+    pub fn clear(&self) {
+        self.frames.lock().unwrap().clear();
+    }
 }
 
 /// Downscale so the longest side fits within MAX_WIDTH x MAX_HEIGHT while
@@ -89,6 +95,23 @@ fn encode_png(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
 pub enum SkipReason {
     NotConsented,
     Blacklisted,
+    Sensitive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CycleOutcome {
+    Captured,
+    Skipped(SkipReason),
+}
+
+/// Outcome of gating a freshly OCR'd frame. Sensitive content means the frame
+/// and its text must be dropped before anything is retained.
+pub fn gate_ocr(text: &str) -> CycleOutcome {
+    if crate::sensitive::scan(text).is_some() {
+        CycleOutcome::Skipped(SkipReason::Sensitive)
+    } else {
+        CycleOutcome::Captured
+    }
 }
 
 pub fn should_skip(has_consented: bool, is_blacklisted: bool) -> Option<SkipReason> {
@@ -100,6 +123,9 @@ pub fn should_skip(has_consented: bool, is_blacklisted: bool) -> Option<SkipReas
     }
     None
 }
+
+/// Target latency for one offline OCR pass. Overruns are reported, not fatal.
+pub const OCR_TARGET_MS: u64 = 500;
 
 fn capture_primary_monitor() -> Result<(image::RgbaImage, String), String> {
     let monitors = Monitor::all().map_err(|e| format!("unable to list monitors: {e}"))?;
@@ -117,21 +143,48 @@ fn capture_primary_monitor() -> Result<(image::RgbaImage, String), String> {
     Ok((image, name))
 }
 
-/// Runs one capture cycle, applying consent and blacklist gates. Encoded bytes
-/// stay in the supplied store only; the raw image is dropped at the end.
-pub fn run_cycle<R: Runtime>(app: &AppHandle<R>, store: &FrameStore) -> Result<Option<CapturedFrame>, String> {
+/// Runs one capture cycle, applying consent, blacklist, and sensitive-content
+/// gates. A frame is retained only if its OCR text is clean; on a sensitive
+/// match the bytes are dropped and only an event line is logged.
+pub fn run_cycle<R: Runtime>(
+    app: &AppHandle<R>,
+    store: &FrameStore,
+) -> Result<CycleOutcome, String> {
     let config = config::load(app);
     let active = active_window::evaluate(&config.blacklist);
     let is_blacklisted = active.status == active_window::WindowStatus::Blocked;
 
-    if should_skip(config.has_consented, is_blacklisted).is_some() {
-        return Ok(None);
+    if let Some(reason) = should_skip(config.has_consented, is_blacklisted) {
+        return Ok(CycleOutcome::Skipped(reason));
     }
 
     let (image, monitor) = capture_primary_monitor()?;
     let (width, height) = (image.width(), image.height());
     let resized = downscale(image);
     let bytes = encode_png(&resized)?;
+
+    if crate::ocr::is_available() {
+        let text = crate::ocr::process_frame(&bytes);
+        if let CycleOutcome::Skipped(SkipReason::Sensitive) = gate_ocr(&text) {
+            // Discard the frame and the recognized text entirely.
+            drop(bytes);
+            drop(text);
+            store.clear();
+            crate::sensitive::record_detection(app, &Local::now().to_rfc3339());
+            return Ok(CycleOutcome::Skipped(SkipReason::Sensitive));
+        }
+
+        // Clean text becomes an encrypted vector-memory record.
+        if !text.trim().is_empty() {
+            if let Some(memory) = app.try_state::<crate::memory::VectorMemory>() {
+                let active = active_window::evaluate(&config.blacklist);
+                let category = crate::classify::classify(&active.title, &active.process_name);
+                if let Err(err) = memory.store(&text, category, &Local::now().to_rfc3339()) {
+                    eprintln!("memory store failed: {err}");
+                }
+            }
+        }
+    }
 
     let meta = CapturedFrame {
         captured_at: Local::now().to_rfc3339(),
@@ -146,7 +199,7 @@ pub fn run_cycle<R: Runtime>(app: &AppHandle<R>, store: &FrameStore) -> Result<O
         meta: meta.clone(),
     });
 
-    Ok(Some(meta))
+    Ok(CycleOutcome::Captured)
 }
 
 pub fn spawn_capture_loop<R: Runtime>(app: AppHandle<R>) {
@@ -180,6 +233,52 @@ mod tests {
     #[test]
     fn captures_when_allowed_and_consented() {
         assert_eq!(should_skip(true, false), None);
+    }
+
+    #[test]
+    fn gate_discards_frames_with_cards() {
+        assert_eq!(
+            gate_ocr("Card 4111 1111 1111 1111"),
+            CycleOutcome::Skipped(SkipReason::Sensitive)
+        );
+    }
+
+    #[test]
+    fn gate_discards_frames_with_sensitive_keywords() {
+        for text in ["Enter password", "SSN on file", "Bank transfer"] {
+            assert_eq!(
+                gate_ocr(text),
+                CycleOutcome::Skipped(SkipReason::Sensitive),
+                "should flag {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn gate_keeps_clean_text() {
+        assert_eq!(
+            gate_ocr("Hello Display Pet\nProductivity Report 2026"),
+            CycleOutcome::Captured
+        );
+    }
+
+    #[test]
+    fn clearing_store_removes_discarded_frames() {
+        let store = FrameStore::new(2);
+        store.push(StoredFrame {
+            bytes: vec![1, 2, 3],
+            meta: CapturedFrame {
+                captured_at: String::new(),
+                width: 1,
+                height: 1,
+                monitor: String::new(),
+                format: "png".to_string(),
+            },
+        });
+        assert_eq!(store.len(), 1);
+        store.clear();
+        assert_eq!(store.len(), 0);
+        assert!(store.latest_bytes().is_none());
     }
 
     fn solid(width: u32, height: u32) -> image::RgbaImage {
@@ -232,5 +331,18 @@ mod tests {
         }
         assert_eq!(store.len(), 2);
         assert_eq!(store.latest_bytes(), Some(vec![2]));
+    }
+
+    #[test]
+    fn ocr_target_is_500ms() {
+        assert_eq!(OCR_TARGET_MS, 500);
+    }
+
+    #[test]
+    fn ocr_latency_gate_matches_command_semantics() {
+        let within = |elapsed_ms: u64| elapsed_ms <= OCR_TARGET_MS;
+        assert!(within(120));
+        assert!(within(500));
+        assert!(!within(501));
     }
 }

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Privacy-first desktop pet that captures screenshots locally to generate productivity reports"
 authors = ["karan-rastogi"]
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.89"
 
 [lib]
 name = "display_pet_lib"
@@ -21,6 +21,11 @@ active-win-pos-rs = "0.11"
 xcap = "0.9"
 image = { version = "0.25", default-features = false, features = ["png"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+alvio-ocr = "0.3"
+rusqlite = { version = "0.43", features = ["bundled"] }
+aes-gcm = "0.10"
+keyring = { version = "3.6", features = ["windows-native", "sync-secret-service"] }
+getrandom = "0.3"
 
 [profile.release]
 codegen-units = 1

@@ -1,6 +1,11 @@
 mod active_window;
 mod capture;
+mod classify;
 mod config;
+mod crypto;
+mod memory;
+mod ocr;
+mod sensitive;
 
 use active_window::ActiveWindowInfo;
 use capture::{CapturedFrame, FrameStore};
@@ -151,6 +156,77 @@ fn set_capture_interval(app: tauri::AppHandle, seconds: u64) -> Result<u64, Stri
     Ok(config.capture_interval_seconds)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OcrPreview {
+    available: bool,
+    text: String,
+    elapsed_ms: u64,
+    within_target: bool,
+    sensitive: bool,
+}
+
+#[tauri::command]
+fn ocr_available() -> bool {
+    ocr::is_available()
+}
+
+#[tauri::command]
+fn ocr_latest_frame(
+    app: tauri::AppHandle,
+    store: State<'_, FrameStore>,
+    limit_ms: Option<u64>,
+) -> Result<OcrPreview, String> {
+    let bytes = store
+        .latest_bytes()
+        .ok_or_else(|| "no frame in memory".to_string())?;
+    let started = std::time::Instant::now();
+    let text = ocr::process_frame(&bytes);
+    let elapsed = started.elapsed();
+    let target = std::time::Duration::from_millis(limit_ms.unwrap_or(capture::OCR_TARGET_MS));
+
+    // Sensitive content must never leave the backend: discard the frame, drop
+    // the text, and return an empty preview with only a boolean flag.
+    if sensitive::scan(&text).is_some() {
+        store.clear();
+        sensitive::record_detection(&app, &chrono::Local::now().to_rfc3339());
+        return Ok(OcrPreview {
+            available: ocr::is_available(),
+            text: String::new(),
+            elapsed_ms: elapsed.as_millis() as u64,
+            within_target: elapsed <= target,
+            sensitive: true,
+        });
+    }
+
+    Ok(OcrPreview {
+        available: ocr::is_available(),
+        text,
+        elapsed_ms: elapsed.as_millis() as u64,
+        within_target: elapsed <= target,
+        sensitive: false,
+    })
+}
+
+#[tauri::command]
+fn memory_search(
+    memory: State<'_, memory::VectorMemory>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<memory::MemoryRecord>, String> {
+    memory.similar(&query, limit.unwrap_or(10).min(50))
+}
+
+#[tauri::command]
+fn memory_count(memory: State<'_, memory::VectorMemory>) -> Result<i64, String> {
+    memory.count()
+}
+
+#[tauri::command]
+fn memory_text(memory: State<'_, memory::VectorMemory>, id: i64) -> Result<Option<String>, String> {
+    memory.text_of(id)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -168,7 +244,12 @@ pub fn run() {
             add_current_window_to_blacklist,
             set_pet_window_expanded,
             get_capture_status,
-            set_capture_interval
+            set_capture_interval,
+            ocr_available,
+            ocr_latest_frame,
+            memory_search,
+            memory_count,
+            memory_text
         ])
         .setup(|app| {
             let pause = MenuItem::with_id(app, "pause", "Pause Capture", true, None::<&str>)?;
@@ -197,6 +278,30 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
+
+            // Packaged builds ship models under the resource dir; point OCR there
+            // so it resolves them instead of its dev-time fallbacks.
+            if let Ok(resource_dir) = app.path().resource_dir() {
+                ocr::set_model_dir(resource_dir.join("models"));
+            }
+
+            // Encrypted vector memory: AES-256 key from the OS credential store,
+            // database under the app data directory.
+            match app.path().app_data_dir() {
+                Ok(dir) => match crypto::load_or_create_key() {
+                    Ok(key) => {
+                        let db_path = dir.join("memory.sqlite");
+                        match memory::VectorMemory::open(&db_path, key) {
+                            Ok(store) => {
+                                app.manage(store);
+                            }
+                            Err(err) => eprintln!("vector memory unavailable: {err}"),
+                        }
+                    }
+                    Err(err) => eprintln!("encryption key unavailable: {err}"),
+                },
+                Err(err) => eprintln!("app data dir unavailable: {err}"),
+            }
 
             if let Some(window) = app.get_webview_window("main") {
                 if config::load(app.handle()).has_consented {
