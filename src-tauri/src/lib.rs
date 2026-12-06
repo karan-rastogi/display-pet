@@ -2,6 +2,7 @@ mod active_window;
 mod capture;
 mod config;
 mod ocr;
+mod sensitive;
 
 use active_window::ActiveWindowInfo;
 use capture::{CapturedFrame, FrameStore};
@@ -159,6 +160,7 @@ struct OcrPreview {
     text: String,
     elapsed_ms: u64,
     within_target: bool,
+    sensitive: bool,
 }
 
 #[tauri::command]
@@ -168,6 +170,7 @@ fn ocr_available() -> bool {
 
 #[tauri::command]
 fn ocr_latest_frame(
+    app: tauri::AppHandle,
     store: State<'_, FrameStore>,
     limit_ms: Option<u64>,
 ) -> Result<OcrPreview, String> {
@@ -178,11 +181,27 @@ fn ocr_latest_frame(
     let text = ocr::process_frame(&bytes);
     let elapsed = started.elapsed();
     let target = std::time::Duration::from_millis(limit_ms.unwrap_or(capture::OCR_TARGET_MS));
+
+    // Sensitive content must never leave the backend: discard the frame, drop
+    // the text, and return an empty preview with only a boolean flag.
+    if sensitive::scan(&text).is_some() {
+        store.clear();
+        sensitive::record_detection(&app, &chrono::Local::now().to_rfc3339());
+        return Ok(OcrPreview {
+            available: ocr::is_available(),
+            text: String::new(),
+            elapsed_ms: elapsed.as_millis() as u64,
+            within_target: elapsed <= target,
+            sensitive: true,
+        });
+    }
+
     Ok(OcrPreview {
         available: ocr::is_available(),
         text,
         elapsed_ms: elapsed.as_millis() as u64,
         within_target: elapsed <= target,
+        sensitive: false,
     })
 }
 
