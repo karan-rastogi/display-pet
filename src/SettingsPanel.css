@@ -43,6 +43,29 @@
   color: #9ca3af;
 }
 
+.settings-capture {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.settings-interval {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-input-number {
+  width: 90px;
+}
+
+.settings-capture-note {
+  font-size: 12px;
+  color: #9ca3af;
+}
+
 .settings-current {
   display: flex;
   flex-wrap: wrap;

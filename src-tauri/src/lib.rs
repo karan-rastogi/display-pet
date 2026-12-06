@@ -1,13 +1,15 @@
 mod active_window;
+mod capture;
 mod config;
 
 use active_window::ActiveWindowInfo;
+use capture::{CapturedFrame, FrameStore};
 use config::Config;
 use serde::Serialize;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
-    Emitter, Manager, Runtime,
+    Emitter, Manager, Runtime, State,
 };
 
 #[derive(Clone, Copy, Serialize)]
@@ -122,12 +124,40 @@ fn set_pet_window_expanded(app: tauri::AppHandle, expanded: bool) -> Result<(), 
         .map_err(|e| format!("unable to resize window: {e}"))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureStatus {
+    frames_in_memory: usize,
+    latest_frame_bytes: Option<usize>,
+    latest: Option<CapturedFrame>,
+    interval_seconds: u64,
+}
+
+#[tauri::command]
+fn get_capture_status(app: tauri::AppHandle, store: State<'_, FrameStore>) -> CaptureStatus {
+    CaptureStatus {
+        frames_in_memory: store.len(),
+        latest_frame_bytes: store.latest_bytes().map(|bytes| bytes.len()),
+        latest: store.latest_meta(),
+        interval_seconds: config::load(&app).capture_interval_seconds,
+    }
+}
+
+#[tauri::command]
+fn set_capture_interval(app: tauri::AppHandle, seconds: u64) -> Result<u64, String> {
+    let mut config = config::load(&app);
+    config.capture_interval_seconds = seconds.max(1);
+    config::save(&app, &config)?;
+    Ok(config.capture_interval_seconds)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(AppState {
             paused: std::sync::Mutex::new(false),
         })
+        .manage(FrameStore::new(10))
         .invoke_handler(tauri::generate_handler![
             get_consent,
             record_consent,
@@ -136,7 +166,9 @@ pub fn run() {
             add_blacklist_entry,
             remove_blacklist_entry,
             add_current_window_to_blacklist,
-            set_pet_window_expanded
+            set_pet_window_expanded,
+            get_capture_status,
+            set_capture_interval
         ])
         .setup(|app| {
             let pause = MenuItem::with_id(app, "pause", "Pause Capture", true, None::<&str>)?;
@@ -173,6 +205,8 @@ pub fn run() {
                 let state = capture_state(&app.state::<AppState>().paused);
                 let _ = window.emit("capture-state-changed", state);
             }
+
+            capture::spawn_capture_loop(app.handle().clone());
 
             Ok(())
         })

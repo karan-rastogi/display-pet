@@ -8,6 +8,12 @@ pub struct Config {
     pub has_consented: bool,
     #[serde(default)]
     pub blacklist: Vec<String>,
+    #[serde(default = "default_capture_interval")]
+    pub capture_interval_seconds: u64,
+}
+
+fn default_capture_interval() -> u64 {
+    5
 }
 
 fn config_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {

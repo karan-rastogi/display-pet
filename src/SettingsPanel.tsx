@@ -9,6 +9,19 @@ interface ActiveWindowInfo {
   status: "allowed" | "blocked";
 }
 
+interface CaptureStatus {
+  framesInMemory: number;
+  latestFrameBytes: number | null;
+  latest: {
+    capturedAt: string;
+    width: number;
+    height: number;
+    monitor: string;
+    format: string;
+  } | null;
+  intervalSeconds: number;
+}
+
 interface SettingsPanelProps {
   onClose: () => void;
 }
@@ -17,11 +30,19 @@ export default function SettingsPanel({ onClose }: SettingsPanelProps) {
   const [blacklist, setBlacklist] = useState<string[]>([]);
   const [entry, setEntry] = useState("");
   const [current, setCurrent] = useState<ActiveWindowInfo | null>(null);
+  const [status, setStatus] = useState<CaptureStatus | null>(null);
+  const [interval, setInterval] = useState(5);
   const [error, setError] = useState<string | null>(null);
 
   const refreshCurrent = useCallback(() => {
     invoke<ActiveWindowInfo>("get_active_window")
       .then(setCurrent)
+      .catch((err) => setError(String(err)));
+    invoke<CaptureStatus>("get_capture_status")
+      .then((next) => {
+        setStatus(next);
+        setInterval(next.intervalSeconds);
+      })
       .catch((err) => setError(String(err)));
   }, []);
 
@@ -69,6 +90,17 @@ export default function SettingsPanel({ onClose }: SettingsPanelProps) {
     }
   }, [refreshCurrent]);
 
+  const handleIntervalChange = useCallback(async (seconds: number) => {
+    setError(null);
+    try {
+      const saved = await invoke<number>("set_capture_interval", { seconds });
+      setInterval(saved);
+      setStatus((prev) => (prev ? { ...prev, intervalSeconds: saved } : prev));
+    } catch (err) {
+      setError(String(err));
+    }
+  }, []);
+
   return (
     <div className="settings-overlay" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div className="settings-card">
@@ -83,6 +115,26 @@ export default function SettingsPanel({ onClose }: SettingsPanelProps) {
           Capture is skipped when a listed app is in the foreground. Match is
           case-insensitive on the window title, app name, or process name.
         </p>
+
+        <div className="settings-capture">
+          <label className="settings-interval">
+            <span className="settings-label">Capture every (seconds)</span>
+            <input
+              type="number"
+              min={1}
+              max={3600}
+              className="settings-input settings-input-number"
+              value={interval}
+              onChange={(event) => setInterval(Number(event.target.value) || 1)}
+              onBlur={() => handleIntervalChange(interval)}
+            />
+          </label>
+          <span className="settings-capture-note">
+            {status && status.latest
+              ? `${status.framesInMemory} frame(s) in memory · last ${status.latest.width}×${status.latest.height}`
+              : "No frames held in memory yet"}
+          </span>
+        </div>
 
         <div className="settings-current">
           <span className="settings-label">Active window</span>
