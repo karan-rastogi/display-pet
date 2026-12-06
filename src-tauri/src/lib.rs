@@ -1,3 +1,6 @@
+mod config;
+
+use config::Config;
 use serde::Serialize;
 use tauri::{
     menu::{Menu, MenuItem},
@@ -38,12 +41,30 @@ fn set_capture_state<R: Runtime>(app: &tauri::AppHandle<R>, paused: bool) {
     let _ = app.emit("capture-state-changed", next);
 }
 
+#[tauri::command]
+fn get_consent(app: tauri::AppHandle) -> Config {
+    config::load(&app)
+}
+
+#[tauri::command]
+fn record_consent(app: tauri::AppHandle) -> Result<Config, String> {
+    let config = Config {
+        has_consented: true,
+    };
+    config::save(&app, &config)?;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_size(tauri::LogicalSize::new(160.0, 160.0));
+    }
+    Ok(config)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(AppState {
             paused: std::sync::Mutex::new(false),
         })
+        .invoke_handler(tauri::generate_handler![get_consent, record_consent])
         .setup(|app| {
             let pause = MenuItem::with_id(app, "pause", "Pause Capture", true, None::<&str>)?;
             let resume = MenuItem::with_id(app, "resume", "Resume Capture", true, None::<&str>)?;
@@ -73,6 +94,9 @@ pub fn run() {
                 .build(app)?;
 
             if let Some(window) = app.get_webview_window("main") {
+                if config::load(app.handle()).has_consented {
+                    let _ = window.set_size(tauri::LogicalSize::new(160.0, 160.0));
+                }
                 let state = capture_state(&app.state::<AppState>().paused);
                 let _ = window.emit("capture-state-changed", state);
             }
