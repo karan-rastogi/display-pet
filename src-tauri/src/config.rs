@@ -6,6 +6,8 @@ use tauri::{AppHandle, Manager, Runtime};
 pub struct Config {
     #[serde(default)]
     pub has_consented: bool,
+    #[serde(default)]
+    pub blacklist: Vec<String>,
 }
 
 fn config_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {

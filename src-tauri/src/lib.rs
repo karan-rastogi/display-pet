@@ -1,5 +1,7 @@
+mod active_window;
 mod config;
 
+use active_window::ActiveWindowInfo;
 use config::Config;
 use serde::Serialize;
 use tauri::{
@@ -48,14 +50,76 @@ fn get_consent(app: tauri::AppHandle) -> Config {
 
 #[tauri::command]
 fn record_consent(app: tauri::AppHandle) -> Result<Config, String> {
-    let config = Config {
-        has_consented: true,
-    };
+    let mut config = config::load(&app);
+    config.has_consented = true;
     config::save(&app, &config)?;
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_size(tauri::LogicalSize::new(160.0, 160.0));
     }
     Ok(config)
+}
+
+#[tauri::command]
+fn get_active_window(app: tauri::AppHandle) -> ActiveWindowInfo {
+    let config = config::load(&app);
+    active_window::evaluate(&config.blacklist)
+}
+
+#[tauri::command]
+fn get_blacklist(app: tauri::AppHandle) -> Vec<String> {
+    config::load(&app).blacklist
+}
+
+#[tauri::command]
+fn add_blacklist_entry(app: tauri::AppHandle, entry: String) -> Result<Vec<String>, String> {
+    let trimmed = entry.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("blacklist entry cannot be empty".into());
+    }
+    let mut config = config::load(&app);
+    if !config
+        .blacklist
+        .iter()
+        .any(|existing| existing.eq_ignore_ascii_case(&trimmed))
+    {
+        config.blacklist.push(trimmed);
+        config::save(&app, &config)?;
+    }
+    Ok(config.blacklist)
+}
+
+#[tauri::command]
+fn remove_blacklist_entry(app: tauri::AppHandle, entry: String) -> Result<Vec<String>, String> {
+    let mut config = config::load(&app);
+    config
+        .blacklist
+        .retain(|existing| !existing.eq_ignore_ascii_case(entry.trim()));
+    config::save(&app, &config)?;
+    Ok(config.blacklist)
+}
+
+#[tauri::command]
+fn add_current_window_to_blacklist(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    let info = get_active_window(app.clone());
+    if info.process_name.trim().is_empty() {
+        return Err("no active window detected".into());
+    }
+    add_blacklist_entry(app, info.process_name)
+}
+
+#[tauri::command]
+fn set_pet_window_expanded(app: tauri::AppHandle, expanded: bool) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    let size = if expanded {
+        tauri::LogicalSize::new(480.0, 360.0)
+    } else {
+        tauri::LogicalSize::new(160.0, 160.0)
+    };
+    window
+        .set_size(size)
+        .map_err(|e| format!("unable to resize window: {e}"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -64,7 +128,16 @@ pub fn run() {
         .manage(AppState {
             paused: std::sync::Mutex::new(false),
         })
-        .invoke_handler(tauri::generate_handler![get_consent, record_consent])
+        .invoke_handler(tauri::generate_handler![
+            get_consent,
+            record_consent,
+            get_active_window,
+            get_blacklist,
+            add_blacklist_entry,
+            remove_blacklist_entry,
+            add_current_window_to_blacklist,
+            set_pet_window_expanded
+        ])
         .setup(|app| {
             let pause = MenuItem::with_id(app, "pause", "Pause Capture", true, None::<&str>)?;
             let resume = MenuItem::with_id(app, "resume", "Resume Capture", true, None::<&str>)?;

@@ -37,3 +37,28 @@ body,
   pointer-events: none;
   filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.35));
 }
+
+.pet-settings-button {
+  position: fixed;
+  top: 6px;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: rgba(17, 24, 39, 0.55);
+  color: #e5e7eb;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.25;
+  transition: opacity 150ms ease;
+}
+
+.pet-stage:hover .pet-settings-button,
+.pet-settings-button:focus-visible {
+  opacity: 1;
+}
